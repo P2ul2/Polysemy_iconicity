@@ -1,0 +1,345 @@
+---
+title: "Cognition and Communication exam project: iconicity of old vs new meanings in polysemous words"
+output: html_document
+---
+
+```{r setup, message = FALSE}
+# pacman installs a package only if it's missing, then loads it.
+# (install.packages() inside an Rmd reinstalls everything every time you knit.)
+if (!require("pacman")) install.packages("pacman")
+pacman::p_load(tidyverse, rstatix)
+```
+
+# 1.1 Load the data
+
+```{r load}
+files <- list.files(path = "/work/cogsci_methods01_e26/CogCom_exam_data",
+                    pattern = "iconicity",
+                    full.names = TRUE)
+
+data <- purrr::map_dfr(files, readr::read_delim, delim = ",", show_col_types = FALSE)
+
+# The data has an empty row, we will remove that
+data <- data[-16]
+
+head(data)
+```
+
+# 1.2 Cleaning the data
+
+```{r skips}
+# Checking for NA's 
+sum(is.na(data$rating))
+
+# Which words were skipped and in which condition?
+data %>%
+  filter(skipped == TRUE) %>%
+  count(word, meaning, sort = TRUE)
+
+# Which participants skipped?
+data %>%
+  filter(skipped == TRUE) %>%
+  count(participant, sort = TRUE)
+
+# Remove skipped trials
+clean_data <- data %>% filter(skipped != TRUE)
+
+# Looking at the data with the fastest reaction times 
+data %>%
+  arrange(rt) %>%
+  select(word, rt, rating) %>%
+  head(10)
+# The reaction time isn't an outlier compared to the times around it, and isn't necessarily unrealistic
+
+nrow(data)        # 2340
+nrow(clean_data)  # 2331
+```
+
+# 2. Participants
+
+```{r participants}
+# One row per participant first
+participants <- clean_data %>% distinct(participant, age, gender)
+
+nrow(participants)  # Should be 39
+
+# Participant descriptives (age, gender & native language)
+participants %>%
+  summarise(mean_age = mean(age), sd_age = sd(age),
+            median_age = median(age), min_age = min(age), max_age = max(age))
+
+participants %>% count(gender) %>% mutate(percent = round(100 * n / sum(n), 1))
+
+```
+
+# 3. Part 1: old vs new meanings (target words)
+
+```{r part1-descriptives}
+target_stim <- clean_data %>% filter(type == "target")
+
+# Descriptives per word and meaning
+target_stim %>%
+  group_by(word, meaning) %>%
+  summarise(mean_rating   = mean(rating),
+            median_rating = median(rating),
+            sd_rating     = sd(rating),
+            n             = n(),
+            .groups = "drop") %>%
+  arrange(word, desc(meaning))
+
+# Descriptives per target word type (new and old)
+target_stim %>%  
+  group_by(participant, meaning) %>%
+  summarise(mean_rating   = mean(rating),
+            median_rating = median(rating),
+            sd_rating     = sd(rating),
+            n             = n(),
+            .groups = "drop") %>% 
+    group_by(meaning) %>% summarise(mean_rate = mean(mean_rating),
+                                    median_rate = median(mean_rating),
+                                    sd_rate = sd(mean_rating),
+                                    q1          = quantile(mean_rating, 0.25),
+                                    q3          = quantile(mean_rating, 0.75),
+                                    iqr_rate    = IQR(mean_rating),   # same as q3 - q1
+                                    n_part      = n())
+  
+  
+# Boxplot of all target ratings
+ggplot(target_stim, aes(x = factor(meaning, levels = c("old", "new")), y = rating)) +
+  geom_boxplot(width = 0.5) +
+  stat_summary(fun = mean, geom = "point", colour = "red", size = 2) +
+  labs(x = "Meaning", y = "Iconicity rating (1-7)") +
+  theme_minimal()
+```
+
+## 3. By participant (main analysis)
+
+```{r part1-by-participant}
+# One mean per participant per meaning, plus the difference (old - new)
+df_diff <- target_stim %>%
+  group_by(participant) %>%
+  summarise(mean_rating_old = mean(rating[meaning == "old"]), 
+            mean_rating_new = mean(rating[meaning == "new"]),
+            difference      = mean_rating_old - mean_rating_new)
+print(df_diff)
+
+descriptives <- df_diff %>%
+  summarise(m_old = mean(mean_rating_old), sd_old = sd(mean_rating_old),
+            m_new = mean(mean_rating_new), sd_new = sd(mean_rating_new),
+            m_dif = m_old - m_new)
+print(descriptives)
+
+
+# Normality of the differences 
+qqnorm(df_diff$difference, main = "Q-Q plot of participant differences (old - new)")
+qqline(df_diff$difference, col = "red")
+shapiro.test(df_diff$difference)   # W = 0.93, p = .019 -> not normal -> Wilcoxon
+
+# Descriptives for the report (medians + IQR)
+df_diff %>%
+  summarise(across(c(mean_rating_old, mean_rating_new, difference),
+                   list(median = median, IQR = IQR, mean = mean, sd = sd)))
+
+# Paired Wilcoxon signed-rank test 
+wilcox.test(df_diff$mean_rating_old, df_diff$mean_rating_new,
+            paired = TRUE, conf.int = TRUE)
+
+# t-test
+t.test(df_diff$mean_rating_old, df_diff$mean_rating_new, paired = TRUE)
+
+# One row per participant per meaning for the plot
+participant_means <- target_stim %>%
+  group_by(participant, meaning) %>%
+  summarise(rating = mean(rating), .groups = "drop") %>%
+  mutate(meaning = factor(meaning, levels = c("old", "new"))) %>%
+  arrange(participant, meaning)
+
+
+# Plot: one line per participant
+ggplot(participant_means, aes(x = meaning, y = rating)) +
+  geom_line(aes(group = participant), alpha = .3) +
+  geom_point(alpha = .5) +
+  stat_summary(fun.data = mean_se, fun.args = list(mult = 1.96),
+               geom = "errorbar", width = .15) +
+  stat_summary(fun = mean, geom = "point", colour = "mediumpurple1", size = 3) +
+  scale_y_continuous(limits = c(1, 7), breaks = 1:7) +
+  scale_x_discrete(labels = c("Old", "New")) +
+  labs(x = "Meaning", y = "Mean iconicity rating (1-7)") +
+  theme_minimal()
+```
+
+# 4. Part 2: our L2 filler ratings vs Winter et al. (2023)
+
+```{r part2-data}
+bodo_data <- read.csv("/work/cogsci_methods01_e26/iconicity_ratings_cleaned.csv") %>%
+  select(word, n_bodo = n_ratings, mean_bodo = rating, sd_bodo = rating_sd)
+
+filler_data <- clean_data %>%
+  filter(type == "filler") %>%
+  group_by(word) %>%
+  summarise(mean_filler = mean(rating),
+            sd_filler   = sd(rating),
+            n_filler    = sum(!is.na(rating)))   # counts ratings
+head(filler_data)
+
+# Descriptives for reporting: medians and IQRs
+filler_data %>%
+  summarise(f_median_rate = median(mean_filler),
+            f_q1          = quantile(mean_filler, 0.25),
+            f_q3          = quantile(mean_filler, 0.75),
+            f_iqr_rate    = IQR(mean_filler),   # same as q3 - q1
+            f_n_filler    = sum(!is.na(mean_filler)))   # counts ratings
+  
+
+# left_join keeps all 30 fillers; a failed match would show up as NA
+comparison <- left_join(filler_data, bodo_data, by = "word")
+
+comparison %>%
+  summarise(b_median_rate = median(mean_bodo),
+            b_q1          = quantile(mean_bodo, 0.25),
+            b_q3          = quantile(mean_bodo, 0.75),
+            b_iqr_rate    = IQR(mean_bodo),   # same as q3 - q1
+            b_n_filler    = sum(!is.na(mean_bodo)))   # counts ratings
+
+nrow(comparison)              # should be 30
+sum(is.na(comparison$mean_bodo))  # should be 0
+
+comparison
+```
+
+```{r part2-plot}
+# Each dot stands for one word, the diagonal is perfect alignment/agreement between the two datasets
+# Dots below the line: our L2 group rated the word lower than Winter's L1 raters
+ggplot(comparison, aes(x = mean_bodo, y = mean_filler)) +
+  geom_abline(linetype = "dashed", colour = "grey50") +
+  geom_point() +
+  geom_text(aes(label = word), size = 3, vjust = -0.7) +
+  coord_equal(xlim = c(1, 7), ylim = c(1, 7)) +
+  labs(x = "Winter et al. (2023) rating, L1 speakers",
+       y = "Our rating, L2 speakers") +
+  theme_minimal()
+```
+
+## 4a. Correlation: do the groups rank the words the same way?
+
+```{r part2-correlation}
+shapiro.test(comparison$mean_filler)
+shapiro.test(comparison$mean_bodo)
+# Both not normal, but it was expected: the fillers were picked to span the whole scale with a cluster of highly iconic words -> Spearman
+
+cor.test(comparison$mean_bodo, comparison$mean_filler,
+         method = "spearman", exact = FALSE)   
+```
+
+## 4b. Paired difference: does one group rate systematically higher?
+
+```{r part2-difference}
+comparison <- comparison %>% mutate(difference = mean_bodo - mean_filler)
+
+qqnorm(comparison$difference, main = "Q-Q plot of word differences (Winter - L2)")
+qqline(comparison$difference, col = "red")
+
+# Normality of the differences
+shapiro.test(comparison$difference) 
+
+# Descriptives for reporting (mean and SD, as it is parametric)
+comparison %>%
+  summarise(m_bodo = mean(mean_bodo), sd_bodo_words = sd(mean_bodo),
+            m_filler = mean(mean_filler), sd_filler_words = sd(mean_filler))
+
+# Positive difference = Winter's L1 raters rated higher than our L2 raters
+# Differences are normal, so we will use the t-test
+
+# wilcox.test(comparison$mean_bodo, comparison$mean_filler, paired = TRUE, conf.int = TRUE)
+t.test(comparison$mean_bodo, comparison$mean_filler, paired = TRUE)
+```
+
+# Extra analyses, in the appendix
+
+## 8.1 Presentation order
+```{r}
+word_order <- target_stim %>%
+  select(participant, word, meaning, trial_num) %>%
+  pivot_wider(names_from = meaning, values_from = trial_num) %>%
+  filter(!is.na(old), !is.na(new)) %>%
+  mutate(order = if_else(old < new, "old first", "new first"))
+
+df_order <- target_stim %>%
+  inner_join(select(word_order, participant, word, order),
+             by = c("participant", "word")) %>%
+  group_by(participant, order) %>%
+  summarise(difference = mean(rating[meaning == "old"]) -
+                         mean(rating[meaning == "new"]), .groups = "drop")
+
+df_order %>% group_by(order) %>%
+  summarise(mean_diff = mean(difference), sd_diff = sd(difference))
+
+df_order %>%
+  pivot_wider(names_from = order, values_from = difference) %>%
+  with(t.test(`old first`, `new first`, paired = TRUE))
+```
+
+## 8.2 Influence of the other meaning 
+```{r}
+first_seen <- target_stim %>%
+  inner_join(select(word_order, participant, word, order),
+             by = c("participant", "word")) %>%
+  filter((order == "old first" & meaning == "old") |
+         (order == "new first" & meaning == "new"))
+
+df_first <- first_seen %>%
+  group_by(participant) %>%
+  summarise(old = mean(rating[meaning == "old"]),
+            new = mean(rating[meaning == "new"])) %>%
+  na.omit()
+
+df_first %>% summarise(m_old = mean(old), m_new = mean(new), n = n())
+wilcox.test(df_first$old, df_first$new, paired = TRUE)
+
+# Old-new difference for meanings seen first vs second
+df_position <- target_stim %>%
+  inner_join(select(word_order, participant, word, order),
+             by = c("participant", "word")) %>%
+  mutate(seen = if_else((order == "old first") == (meaning == "old"),
+                        "first", "second")) %>%
+  group_by(participant, seen) %>%
+  summarise(old = mean(rating[meaning == "old"]),
+            new = mean(rating[meaning == "new"]),
+            difference = old - new, .groups = "drop")
+
+df_position %>% group_by(seen) %>%
+  summarise(across(c(old, new, difference), list(mean = mean, sd = sd)))
+
+df_position %>%
+  select(participant, seen, difference) %>%
+  pivot_wider(names_from = seen, values_from = difference) %>%
+  with(wilcox.test(second, first, paired = TRUE))
+```
+
+# 8.3 Sound-words check
+```{r}
+sound_words <- c("tweet", "crash", "buzz", "snap")
+
+
+target_nosound <- target_stim %>%
+  filter(!word %in% sound_words)
+
+# By participant
+df_diff_nosound <- target_nosound %>%
+  group_by(participant) %>%
+  summarise(mean_rating_new_nosound = mean(rating[meaning == "new"]),
+            mean_rating_old_nosound = mean(rating[meaning == "old"]),
+            difference = mean_rating_old_nosound - mean_rating_new_nosound)
+
+df_diff_nosound
+
+wilcox.test(df_diff_nosound$mean_rating_old_nosound,
+            df_diff_nosound$mean_rating_new_nosound,
+            paired = TRUE, conf.int = TRUE)
+
+df_diff_nosound2 <- target_nosound %>%
+  summarise(mean_rating_new_nosound = mean(rating[meaning == "new"]),
+            mean_rating_old_nosound = mean(rating[meaning == "old"]),
+            difference = mean_rating_old_nosound - mean_rating_new_nosound)
+
+df_diff_nosound2
